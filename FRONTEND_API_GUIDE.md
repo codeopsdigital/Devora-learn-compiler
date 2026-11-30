@@ -355,3 +355,40 @@ Output: `Hello, Alice!`
 | Compilation error         | `done`    | non-zero   | compiler errors  |
 | Time limit exceeded       | `timeout` | -          | timeout message  |
 | System/queue failure      | `failed`  | -          | error message    |
+---
+
+## Linux Terminal and Linux Labs (Socket.IO)
+
+Each socket that sends `linux:start` gets its own throwaway container (Alpine, user `student`,
+no network, no capabilities, read-only image with a 64 MB home). It is removed when the socket
+disconnects, after 10 idle minutes, or after an hour.
+
+| Direction | Event | Payload |
+|---|---|---|
+| client → server | `linux:start` | `{ cols, rows, lab? }` |
+| client → server | `linux:input` | string |
+| client → server | `linux:resize` | `{ cols, rows }` |
+| client → server | `linux:check` | `{ userId? }` (lab sessions only) |
+| server → client | `linux:ready` / `linux:exit` | none |
+| server → client | `linux:output` | bytes |
+| server → client | `linux:error` | `{ message }` |
+| server → client | `linux:check:result` | `{ lab, results: [{ id, passed, message }], passedAll, proof }` or `{ error }` |
+
+### Labs
+
+A lab is defined in `src/labs/linux-labs.js` with a `setup` script and one `check` script per
+task. With `lab` in `linux:start`, the setup runs in the student's home before `linux:ready`.
+`linux:check` runs every check in that same container (at most once every 1.5 seconds) and
+returns one result per task. `message` says what is still wrong when a task fails.
+
+When every task passes and `userId` was sent, `proof` is `{ ts, sig }` where `sig` is
+HMAC-SHA256 with `LINUX_LAB_SECRET` over `` `${userId}|${lab}|${ts}` `` in hex. The frontend
+checks it with the same secret before it marks the lab solved. Without `LINUX_LAB_SECRET`,
+`proof` is always `null`.
+
+The text students read (titles, tasks, hints) lives in the frontend in
+`lib/labs/linux/catalog.ts`. Lab slugs and task ids must match on both sides.
+
+Test every lab against real containers with `npm run test:linux-labs` (needs Docker). It runs
+each lab's setup, makes sure no task passes yet, runs a reference solution and makes sure every
+task passes.

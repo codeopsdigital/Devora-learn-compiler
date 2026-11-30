@@ -35,5 +35,6 @@ services:
       - CLIENT_URL=${CLIENT_URL:-http://localhost:3000}
       - WORKER_CONCURRENCY=${WORKER_CONCURRENCY:-5}
       - JOBS_DIR=/tmp/jobs
+      - LINUX_LAB_SECRET=${LINUX_LAB_SECRET:-}
       - NODE_ENV=production
     restart: always
