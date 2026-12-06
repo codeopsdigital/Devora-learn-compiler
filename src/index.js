@@ -74,7 +74,11 @@ app.use(errorHandler);
 
 // Initialize Socket.io
 socketService.init(server);
-require('./services/linux.service').sweep();
+const linuxService = require('./services/linux.service');
+linuxService.sweep();
+// Build the Linux sandbox image now rather than on the first student's terminal: the first build
+// downloads packages and can take several minutes.
+linuxService.ensureImage().catch((err) => logger.error(`Linux image build failed: ${err.message}`));
 
 // Start Server
 const PORT = process.env.PORT || 5001;

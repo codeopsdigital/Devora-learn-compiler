@@ -1,5 +1,6 @@
 const { spawn } = require('child_process');
 const crypto = require('crypto');
+const fs = require('fs');
 const path = require('path');
 const { Writable } = require('stream');
 const Docker = require('dockerode');
@@ -20,14 +21,25 @@ const { getLab } = require('../labs/linux-labs');
 // userId, `proof` is {ts, sig}: sig = HMAC-SHA256(LINUX_LAB_SECRET, `${userId}|${lab}|${ts}`) in
 // hex, which the frontend verifies before it saves the lab as solved.
 
-const IMAGE = 'compiler-linux';
 const DOCKERFILE_DIR = path.resolve(__dirname, '..', '..', 'docker', 'linux');
+// Tagged with a hash of the Dockerfile, so a server that already has an older image builds the
+// new one instead of reusing it.
+const IMAGE = `compiler-linux:${crypto.createHash('sha256')
+  .update(fs.readFileSync(path.join(DOCKERFILE_DIR, 'Dockerfile')))
+  .digest('hex')
+  .slice(0, 12)}`;
 const LABEL = 'devora.linux-sandbox';
 const MAX_SESSIONS = Number(process.env.LINUX_MAX_SESSIONS || 20);
 const MAX_SESSIONS_PER_IP = Number(process.env.LINUX_MAX_SESSIONS_PER_IP || 3);
 const IDLE_TIMEOUT_MS = Number(process.env.LINUX_IDLE_TIMEOUT_MS || 10 * 60 * 1000);
 const MAX_LIFETIME_MS = Number(process.env.LINUX_MAX_LIFETIME_MS || 60 * 60 * 1000);
 const LAB_SECRET = process.env.LINUX_LAB_SECRET || '';
+// Optional hardening, set on the server:
+//   LINUX_RUNTIME=runsc     run sandboxes under gVisor (recommended in production, since the
+//                           student has root inside the container through sudo)
+//   LINUX_DISK_LIMIT=512m   cap each container's writable layer (needs overlay2 on xfs with pquota)
+const RUNTIME = process.env.LINUX_RUNTIME || '';
+const DISK_LIMIT = process.env.LINUX_DISK_LIMIT || '';
 const HOME = '/home/student';
 const SETUP_TIMEOUT_S = 20;
 const CHECK_TIMEOUT_S = 5;
@@ -57,12 +69,12 @@ const ensureImage = () => {
   return imageReady;
 };
 
-// Runs `script` with sh in the container as the student, like a command they typed, and returns
-// its exit code and the start of its stdout. Stderr is dropped.
-const runScript = async (container, script, timeoutSec) => {
+// Runs `script` with sh in the container, as the student (like a command they typed) or as root,
+// and returns its exit code and the start of its stdout. Stderr is dropped.
+const runScript = async (container, script, timeoutSec, user = 'student') => {
   const exec = await container.exec({
     Cmd: ['timeout', String(timeoutSec), 'sh', '-c', script],
-    User: 'student',
+    User: user,
     WorkingDir: HOME,
     Env: [`HOME=${HOME}`, 'LANG=C.UTF-8'],
     AttachStdout: true,
@@ -93,36 +105,56 @@ const runScript = async (container, script, timeoutSec) => {
 
 const firstLine = (text) => (text.split(/\r?\n/).find((l) => l.trim()) || '').trim().slice(0, 300);
 
-// A new, not yet started sandbox container: no network, no capabilities, read-only image, small limits.
+// Root abilities the container keeps, just enough for sudo and everyday admin commands (users and
+// groups, chown and chmod on any file, kill any process, a web server on port 80). Everything else
+// stays dropped, including mounts, raw network access, loading kernel modules and ptrace.
+const CAPS = [
+  'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'SETUID', 'SETGID', 'KILL', 'AUDIT_WRITE', 'NET_BIND_SERVICE',
+];
+
+// A new, not yet started sandbox container: no network, few capabilities, small limits.
+// sudo is setuid, so the container cannot use no-new-privileges, and the image is writable so
+// students can change /etc. The home directory and /tmp stay on size-limited tmpfs.
 const createSandbox = () => docker.createContainer({
   Image: IMAGE,
   Labels: { [LABEL]: '1' },
+  Hostname: 'devora',
   Tty: true,
   OpenStdin: true,
   NetworkDisabled: true,
   HostConfig: {
     AutoRemove: true,
+    // A small init as PID 1 reaps killed processes, so they do not linger as zombies.
+    Init: true,
     NetworkMode: 'none',
     Memory: 256 * 1024 * 1024,
     MemorySwap: 256 * 1024 * 1024,
     NanoCpus: 500_000_000,
     PidsLimit: 128,
     CapDrop: ['ALL'],
-    SecurityOpt: ['no-new-privileges'],
-    ReadonlyRootfs: true,
+    CapAdd: CAPS,
+    ReadonlyRootfs: false,
     Tmpfs: {
       [HOME]: 'rw,exec,nosuid,size=64m,uid=1000,gid=1000',
       '/tmp': 'rw,exec,nosuid,size=32m',
     },
     Ulimits: [{ Name: 'nofile', Soft: 256, Hard: 256 }],
+    ...(RUNTIME ? { Runtime: RUNTIME } : {}),
+    ...(DISK_LIMIT ? { StorageOpt: { size: DISK_LIMIT } } : {}),
   },
 });
 
-// Runs a lab's setup script in a started container. Throws if it fails.
+// Runs a lab's setup scripts in a started container: rootSetup as root, then setup as the
+// student. Throws if either fails.
 const runSetup = async (container, lab, slug) => {
-  if (!lab.setup?.trim()) return;
-  const r = await runScript(container, `cd ${HOME} || exit 1\n${lab.setup}`, SETUP_TIMEOUT_S);
-  if (r.exitCode !== 0) throw new Error(`setup for lab ${slug} exited with ${r.exitCode}`);
+  if (lab.rootSetup?.trim()) {
+    const r = await runScript(container, `cd ${HOME} || exit 1\n${lab.rootSetup}`, SETUP_TIMEOUT_S, 'root');
+    if (r.exitCode !== 0) throw new Error(`root setup for lab ${slug} exited with ${r.exitCode}`);
+  }
+  if (lab.setup?.trim()) {
+    const r = await runScript(container, `cd ${HOME} || exit 1\n${lab.setup}`, SETUP_TIMEOUT_S);
+    if (r.exitCode !== 0) throw new Error(`setup for lab ${slug} exited with ${r.exitCode}`);
+  }
 };
 
 // Runs every task's check in the container, in order: [{id, passed, message}].
