@@ -3027,8 +3027,7 @@ def cmd_image(st, args):
 def panel_state(st):
     """A small read-only snapshot for the lab's Docker panel (`docker __panel`)."""
     ctrs = []
-    hidden = set(st.get('seed', []))
-    for c in sorted((c for c in st['containers'].values() if c['id'] not in hidden), key=lambda c: -c['created'])[:30]:
+    for c in sorted(st['containers'].values(), key=lambda c: -c['created'])[:30]:
         row = container_row(c)
         ctrs.append({'id': row['ID'], 'name': row['Names'], 'image': row['Image'], 'state': row['State'], 'status': row['Status'], 'ports': [x for x in row['Ports'].split(', ') if x and not x.startswith('[::]')]})
     imgs = []
@@ -3075,12 +3074,6 @@ def main(argv):
                 sys.stdout.write(body)
                 return 0
         return 7
-    if args and args[0] == '__seal':
-        # Called once after a lab's setup: containers that exist now are lab scenery, hidden from the panel.
-        st = load()
-        st['seed'] = list(st['containers'])
-        save(st)
-        return 0
     if args and args[0] == '__panel':
         print(json.dumps(panel_state(load()), separators=(',', ':')))
         return 0
