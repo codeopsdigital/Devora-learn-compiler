@@ -8,8 +8,9 @@ const logger = require('../utils/logger');
 const { getLab: getLinuxLab } = require('../labs/linux-labs');
 const { getLab: getDockerLab } = require('../labs/docker-labs');
 const { getLab: getGithubLab } = require('../labs/github-labs');
+const { getLab: getBashLab } = require('../labs/bash-labs');
 
-const getLab = (slug) => getLinuxLab(slug) || getDockerLab(slug) || getGithubLab(slug);
+const getLab = (slug) => getLinuxLab(slug) || getDockerLab(slug) || getGithubLab(slug) || getBashLab(slug);
 
 // Interactive Linux terminal for the tutorials and the dashboard Linux labs. One socket == one
 // throwaway container, removed as soon as the socket disconnects.
@@ -258,7 +259,8 @@ const register = (socket) => {
 
   // Docker labs: send the simulated Docker state to the page's panel, only when it changed.
   const isDockerLab = () => Boolean(lab && getDockerLab(labSlug));
-  const isGithubLab = () => Boolean(lab && getGithubLab(labSlug));
+  // Git and Bash labs show a file editor above the terminal, so they share the file tree and file access.
+  const isGithubLab = () => Boolean(lab && (getGithubLab(labSlug) || getBashLab(labSlug)));
   const sendTree = async () => {
     const { exitCode, stdout } = await runScript(container, FS_LIST_SCRIPT, FS_TIMEOUT_S, 'student', 65536);
     if (closed || exitCode !== 0) return;
