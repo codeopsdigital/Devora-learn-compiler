@@ -436,7 +436,7 @@ cat > limit.sh <<'EOF'
 secs=$1; shift
 code=0
 timeout "$secs" "$@" || code=$?
-if [ "$code" -eq 124 ]; then echo "timed out"; exit 1; fi
+if [ "$code" -eq 124 ] || [ "$code" -eq 143 ]; then echo "timed out"; exit 1; fi
 exit "$code"
 EOF
 chmod +x retry.sh check.sh parallel.sh limit.sh
