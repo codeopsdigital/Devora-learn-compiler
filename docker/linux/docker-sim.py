@@ -3024,6 +3024,25 @@ def cmd_image(st, args):
     return table_[sub](st, rest)
 
 
+def panel_state(st):
+    """A small read-only snapshot for the lab's Docker panel (`docker __panel`)."""
+    ctrs = []
+    for c in sorted(st['containers'].values(), key=lambda c: -c['created'])[:30]:
+        row = container_row(c)
+        ctrs.append({'id': row['ID'], 'name': row['Names'], 'image': row['Image'], 'state': row['State'], 'status': row['Status'], 'ports': [x for x in row['Ports'].split(', ') if x and not x.startswith('[::]')]})
+    imgs = []
+    for img in sorted(st['images'].values(), key=lambda i: -i['created']):
+        for t in (img['tags'] or ['<none>:<none>']):
+            repo, _, tag = t.rpartition(':')
+            imgs.append({'repo': repo, 'tag': tag, 'id': short(img['id']), 'size': size_str(img['size'])})
+    return {
+        'containers': ctrs,
+        'images': imgs[:30],
+        'volumes': sorted(st['volumes'])[:30],
+        'networks': [{'name': n['name'], 'driver': n['driver']} for n in st['networks'].values()][:30],
+    }
+
+
 COMMANDS = {
     'run': cmd_run, 'create': lambda s, a: cmd_run(s, a, True), 'start': cmd_start, 'stop': cmd_stop, 'restart': cmd_restart,
     'kill': lambda s, a: cmd_stop(s, a, True), 'pause': lambda s, a: cmd_pause(s, a, True), 'unpause': lambda s, a: cmd_pause(s, a, False),
@@ -3055,6 +3074,9 @@ def main(argv):
                 sys.stdout.write(body)
                 return 0
         return 7
+    if args and args[0] == '__panel':
+        print(json.dumps(panel_state(load()), separators=(',', ':')))
+        return 0
     # global flags
     while args and args[0].startswith('-') and args[0] not in ('-h', '--help', '-v', '--version'):
         if args[0] in ('-H', '--host', '-c', '--context', '--config', '-l', '--log-level') and len(args) > 1:

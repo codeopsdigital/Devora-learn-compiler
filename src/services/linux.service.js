@@ -76,7 +76,7 @@ const ensureImage = () => {
 
 // Runs `script` with sh in the container, as the student (like a command they typed) or as root,
 // and returns its exit code and the start of its stdout. Stderr is dropped.
-const runScript = async (container, script, timeoutSec, user = 'student') => {
+const runScript = async (container, script, timeoutSec, user = 'student', maxOutput = MAX_EXEC_OUTPUT) => {
   const exec = await container.exec({
     Cmd: ['timeout', String(timeoutSec), 'sh', '-c', script],
     User: user,
@@ -90,7 +90,7 @@ const runScript = async (container, script, timeoutSec, user = 'student') => {
   let stdout = '';
   const out = new Writable({
     write(chunk, _enc, cb) {
-      if (stdout.length < MAX_EXEC_OUTPUT) stdout += chunk.toString('utf8');
+      if (stdout.length < maxOutput) stdout += chunk.toString('utf8');
       cb();
     },
   });
@@ -199,6 +199,9 @@ const register = (socket) => {
   let labSlug = null;
   let lab = null;
   let checking = false;
+  let panelTimer = null;
+  let panelBusy = false;
+  let panelLast = '';
   let lastCheck = 0;
   const ip = clientIp(socket);
 
@@ -207,6 +210,7 @@ const register = (socket) => {
     closed = true;
     clearTimeout(idleTimer);
     clearTimeout(lifeTimer);
+    clearTimeout(panelTimer);
     if (started) {
       sessions.delete(socket.id);
       const left = (perIp.get(ip) || 1) - 1;
@@ -223,6 +227,35 @@ const register = (socket) => {
   const touch = () => {
     clearTimeout(idleTimer);
     idleTimer = setTimeout(end, IDLE_TIMEOUT_MS);
+  };
+
+  // Docker labs: send the simulated Docker state to the page's panel, only when it changed.
+  const isDockerLab = () => Boolean(lab && getDockerLab(labSlug));
+  const sendPanel = async () => {
+    if (!isDockerLab() || !container || closed || panelBusy) return;
+    panelBusy = true;
+    try {
+      const { exitCode, stdout } = await runScript(container, 'docker __panel', 5, 'student', 32768);
+      if (closed || exitCode !== 0) return;
+      const json = stdout.trim();
+      if (!json || json === panelLast) return;
+      JSON.parse(json);
+      panelLast = json;
+      socket.emit('docker:state', JSON.parse(json));
+    } catch {
+      // The panel is a bonus: never disturb the terminal.
+    } finally {
+      panelBusy = false;
+    }
+  };
+  const schedulePanel = (delay = 500) => {
+    if (!isDockerLab()) return;
+    clearTimeout(panelTimer);
+    panelTimer = setTimeout(async () => {
+      await sendPanel();
+      // Slow commands (pulls, builds) finish after the first look: check once more.
+      panelTimer = setTimeout(sendPanel, 2500);
+    }, delay);
   };
 
   socket.on('linux:start', async (size) => {
@@ -271,6 +304,7 @@ const register = (socket) => {
       touch();
       lifeTimer = setTimeout(end, MAX_LIFETIME_MS);
       socket.emit('linux:ready');
+      schedulePanel(300);
     } catch (err) {
       logger.error(`Linux session failed to start: ${err.message}`);
       socket.emit('linux:error', { message: 'Could not start the Linux environment.' });
@@ -282,6 +316,7 @@ const register = (socket) => {
     if (!stream || typeof data !== 'string' || data.length > 16384) return;
     touch();
     stream.write(data);
+    if (/[\r\n]/.test(data)) schedulePanel();
   });
 
   socket.on('linux:check', async (payload) => {
