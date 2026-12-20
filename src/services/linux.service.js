@@ -5,7 +5,10 @@ const path = require('path');
 const { Writable } = require('stream');
 const Docker = require('dockerode');
 const logger = require('../utils/logger');
-const { getLab } = require('../labs/linux-labs');
+const { getLab: getLinuxLab } = require('../labs/linux-labs');
+const { getLab: getDockerLab } = require('../labs/docker-labs');
+
+const getLab = (slug) => getLinuxLab(slug) || getDockerLab(slug);
 
 // Interactive Linux terminal for the tutorials and the dashboard Linux labs. One socket == one
 // throwaway container, removed as soon as the socket disconnects.
@@ -24,8 +27,10 @@ const { getLab } = require('../labs/linux-labs');
 const DOCKERFILE_DIR = path.resolve(__dirname, '..', '..', 'docker', 'linux');
 // Tagged with a hash of the Dockerfile, so a server that already has an older image builds the
 // new one instead of reusing it.
-const IMAGE = `compiler-linux:${crypto.createHash('sha256')
-  .update(fs.readFileSync(path.join(DOCKERFILE_DIR, 'Dockerfile')))
+// The files the Dockerfile copies in are part of the hash too.
+const IMAGE_FILES = ['Dockerfile', 'docker-sim.py', 'curl-wrapper.sh'];
+const IMAGE = `compiler-linux:${IMAGE_FILES
+  .reduce((h, f) => h.update(fs.readFileSync(path.join(DOCKERFILE_DIR, f))), crypto.createHash('sha256'))
   .digest('hex')
   .slice(0, 12)}`;
 const LABEL = 'devora.linux-sandbox';

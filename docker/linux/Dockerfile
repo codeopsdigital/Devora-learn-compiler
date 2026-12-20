@@ -7,12 +7,19 @@
 FROM alpine:3.20
 
 RUN apk add --no-cache bash nano tree less sudo shadow procps psmisc \
-        git nginx curl openssh-keygen iproute2-ss cronie figlet \
+        git nginx curl openssh-keygen iproute2-ss cronie figlet python3 \
     && adduser -D -s /bin/sh -h /home/student student \
     && printf 'student ALL=(ALL) NOPASSWD: ALL\nDefaults lecture=never\n' > /etc/sudoers.d/student \
     && chmod 440 /etc/sudoers.d/student \
     && sed -i 's/^worker_processes .*/worker_processes 1;/' /etc/nginx/nginx.conf \
     && printf 'export PS1="\\w $ "\nexport HOME=/home/student\ncd ~\n' > /etc/profile.d/devora.sh
+
+# The simulated `docker` command for the Docker labs (see docker-sim.py), and a curl that can reach the
+# ports its containers publish.
+COPY docker-sim.py /usr/local/bin/docker
+COPY curl-wrapper.sh /usr/local/bin/curl
+RUN chmod 755 /usr/local/bin/docker /usr/local/bin/curl \
+    && ln -s /usr/local/bin/docker /usr/local/bin/docker-compose
 
 # An offline package repository, so `sudo apk add` works without network. It holds a few
 # packages for the package management lab, signed with a key made here and thrown away.

@@ -7,7 +7,8 @@
     "start": "node src/index.js",
     "dev": "nodemon src/index.js",
     "test": "echo \"Error: no test specified\" && exit 1",
-    "test:linux-labs": "node src/test-linux-labs.js"
+    "test:linux-labs": "node src/test-linux-labs.js",
+    "test:docker-labs": "node src/test-docker-labs.js"
   },
   "keywords": [],
   "author": "",
