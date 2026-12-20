@@ -7,8 +7,9 @@ const Docker = require('dockerode');
 const logger = require('../utils/logger');
 const { getLab: getLinuxLab } = require('../labs/linux-labs');
 const { getLab: getDockerLab } = require('../labs/docker-labs');
+const { getLab: getGithubLab } = require('../labs/github-labs');
 
-const getLab = (slug) => getLinuxLab(slug) || getDockerLab(slug);
+const getLab = (slug) => getLinuxLab(slug) || getDockerLab(slug) || getGithubLab(slug);
 
 // Interactive Linux terminal for the tutorials and the dashboard Linux labs. One socket == one
 // throwaway container, removed as soon as the socket disconnects.
@@ -189,6 +190,32 @@ const clientIp = (socket) => (
   socket.handshake.headers['x-forwarded-for']?.split(',')[0] || socket.handshake.address || '?'
 ).trim();
 
+// ─── Editor files (GitHub labs) ──────────────────────────────────────────────────────────────────
+// The GitHub labs show a code editor above the terminal. It reads and writes the same files the
+// terminal sees, inside the student's own container, through these helpers.
+const MAX_FILE_BYTES = 64 * 1024;
+const MAX_TREE_ENTRIES = 400;
+const FS_TIMEOUT_S = 5;
+
+// A path inside the home directory: no leading slash, no "..", no .git, plain characters only.
+const safeRelPath = (p) => {
+  if (typeof p !== 'string' || !p || p.length > 200) return null;
+  if (!/^[A-Za-z0-9._\-][A-Za-z0-9._\- /]*$/.test(p)) return null;
+  const parts = p.split('/');
+  if (parts.some((part) => !part || part === '.' || part === '..' || part === '.git')) return null;
+  return parts.join('/');
+};
+const shq = (v) => `'${v.replace(/'/g, `'\\''`)}'`;
+
+// One line per entry: type|mtime|size|path, without .git and node_modules.
+const FS_LIST_SCRIPT = `cd ${HOME} && find . -mindepth 1 \\( -name .git -o -name node_modules \\) -prune -o \\( -type f -o -type d \\) -exec stat -c '%F|%Y|%s|%n' {} + 2>/dev/null | head -n ${MAX_TREE_ENTRIES}`;
+
+const parseTree = (stdout) => stdout.split('\n').filter(Boolean).map((line) => {
+  const [kind, mtime, size, ...rest] = line.split('|');
+  const path = rest.join('|').replace(/^\.\//, '');
+  return { path, dir: kind.startsWith('directory'), mtime: Number(mtime) || 0, size: Number(size) || 0 };
+}).filter((e) => e.path && !/^\.(cache|ash_history|docker-sim|viminfo)(\/|$)/.test(e.path));
+
 const register = (socket) => {
   let started = false;
   let closed = false;
@@ -231,10 +258,20 @@ const register = (socket) => {
 
   // Docker labs: send the simulated Docker state to the page's panel, only when it changed.
   const isDockerLab = () => Boolean(lab && getDockerLab(labSlug));
+  const isGithubLab = () => Boolean(lab && getGithubLab(labSlug));
+  const sendTree = async () => {
+    const { exitCode, stdout } = await runScript(container, FS_LIST_SCRIPT, FS_TIMEOUT_S, 'student', 65536);
+    if (closed || exitCode !== 0) return;
+    const json = JSON.stringify(parseTree(stdout));
+    if (json === panelLast) return;
+    panelLast = json;
+    socket.emit('fs:tree', JSON.parse(json));
+  };
   const sendPanel = async () => {
-    if (!isDockerLab() || !container || closed || panelBusy) return;
+    if (!(isDockerLab() || isGithubLab()) || !container || closed || panelBusy) return;
     panelBusy = true;
     try {
+      if (isGithubLab()) { await sendTree(); return; }
       const { exitCode, stdout } = await runScript(container, 'docker __panel', 5, 'student', 32768);
       if (closed || exitCode !== 0) return;
       const json = stdout.trim();
@@ -249,7 +286,7 @@ const register = (socket) => {
     }
   };
   const schedulePanel = (delay = 500) => {
-    if (!isDockerLab()) return;
+    if (!isDockerLab() && !isGithubLab()) return;
     clearTimeout(panelTimer);
     panelTimer = setTimeout(async () => {
       await sendPanel();
@@ -309,6 +346,42 @@ const register = (socket) => {
       logger.error(`Linux session failed to start: ${err.message}`);
       socket.emit('linux:error', { message: 'Could not start the Linux environment.' });
       cleanup();
+    }
+  });
+
+  // Editor: read and write one file of the student's home directory (GitHub labs only).
+  socket.on('fs:read', async (payload, cb) => {
+    if (typeof cb !== 'function') return;
+    const rel = safeRelPath(payload?.path);
+    if (!isGithubLab() || !container || closed || !rel) { cb({ error: 'Cannot open this file.' }); return; }
+    try {
+      const { exitCode, stdout } = await runScript(container,
+        `cd ${HOME} && [ -f ${shq(rel)} ] && [ "$(wc -c < ${shq(rel)})" -le ${MAX_FILE_BYTES} ] && base64 ${shq(rel)}`, FS_TIMEOUT_S, 'student', MAX_FILE_BYTES * 2);
+      if (exitCode !== 0) { cb({ error: 'This file is too large or is not a text file.' }); return; }
+      const text = Buffer.from(stdout.replace(/\s+/g, ''), 'base64').toString('utf8');
+      cb({ content: text });
+    } catch {
+      cb({ error: 'Could not open this file.' });
+    }
+  });
+
+  socket.on('fs:write', async (payload, cb) => {
+    if (typeof cb !== 'function') return;
+    const rel = safeRelPath(payload?.path);
+    const content = payload?.content;
+    if (!isGithubLab() || !container || closed || !rel || typeof content !== 'string') { cb({ error: 'Cannot save this file.' }); return; }
+    const bytes = Buffer.from(content, 'utf8');
+    if (bytes.length > MAX_FILE_BYTES) { cb({ error: 'This file is too large to save here.' }); return; }
+    try {
+      const dir = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
+      const { exitCode } = await runScript(container,
+        `cd ${HOME} && ${dir ? `mkdir -p ${shq(dir)} && ` : ''}echo ${shq(bytes.toString('base64'))} | base64 -d > ${shq(rel)}`, FS_TIMEOUT_S);
+      if (exitCode !== 0) { cb({ error: 'Could not save this file.' }); return; }
+      touch();
+      schedulePanel(200);
+      cb({ ok: true });
+    } catch {
+      cb({ error: 'Could not save this file.' });
     }
   });
 
