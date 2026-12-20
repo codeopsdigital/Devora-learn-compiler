@@ -159,6 +159,8 @@ const runSetup = async (container, lab, slug) => {
   if (lab.setup?.trim()) {
     const r = await runScript(container, `cd ${HOME} || exit 1\n${lab.setup}`, SETUP_TIMEOUT_S);
     if (r.exitCode !== 0) throw new Error(`setup for lab ${slug} exited with ${r.exitCode}`);
+    // Docker labs: what setup created is scenery, so the panel only lists what the student makes.
+    if (getDockerLab(slug)) await runScript(container, 'docker __seal', 5).catch(() => {});
   }
 };
 
